@@ -1,6 +1,6 @@
 import ctypes
 from ctypes import POINTER, byref
-from typing import Any, List, Optional, Union
+from typing import Any, List, Optional, Tuple, Union, cast
 
 from wasmtime import Managed, WasmtimeError
 
@@ -46,6 +46,53 @@ class ValType(Managed["ctypes._Pointer[ffi.wasm_valtype_t]"]):
         ptr = ffi.wasm_valtype_new(ffi.WASM_FUNCREF)
         return ValType._from_ptr(ptr, None)
 
+    @classmethod
+    def anyref(cls, nullable: bool = True) -> "ValType":
+        """The GC reference type `(ref null any)`, or `(ref any)`."""
+        return cls._from_heaptype(ffi.WASMTIME_HEAPTYPE_KIND_ANY, nullable)
+
+    @classmethod
+    def eqref(cls, nullable: bool = True) -> "ValType":
+        """A reference to a struct, array, or i31."""
+        return cls._from_heaptype(ffi.WASMTIME_HEAPTYPE_KIND_EQ, nullable)
+
+    @classmethod
+    def i31ref(cls, nullable: bool = True) -> "ValType":
+        """A reference to a 31-bit integer."""
+        return cls._from_heaptype(ffi.WASMTIME_HEAPTYPE_KIND_I31, nullable)
+
+    @classmethod
+    def structref(cls, nullable: bool = True) -> "ValType":
+        """A reference to any GC struct."""
+        return cls._from_heaptype(ffi.WASMTIME_HEAPTYPE_KIND_STRUCT, nullable)
+
+    @classmethod
+    def arrayref(cls, nullable: bool = True) -> "ValType":
+        """A reference to any GC array."""
+        return cls._from_heaptype(ffi.WASMTIME_HEAPTYPE_KIND_ARRAY, nullable)
+
+    @classmethod
+    def _from_heaptype(cls, kind: int, nullable: bool) -> "ValType":
+        if not isinstance(nullable, bool):
+            raise TypeError("expected a bool")
+        raw = ffi.wasmtime_valtype_t(kind=ffi.WASMTIME_VALTYPE_KIND_REF)
+        raw.reftype.nullable = nullable
+        raw.reftype.heaptype = ffi.wasmtime_heaptype_t(kind=kind)
+        # An engine is only needed when converting concrete function types.
+        return cls._from_ptr(ffi.wasmtime_valtype_to_wasm(None, byref(raw)), None)
+
+    def _gc_ref_info(self) -> Optional[Tuple[bool, int]]:
+        raw = ffi.wasmtime_valtype_t()
+        ffi.wasmtime_valtype_new(self.ptr(), byref(raw))
+        try:
+            if cast(int, raw.kind) == ffi.WASMTIME_VALTYPE_KIND_REF:
+                kind = cast(int, raw.reftype.heaptype.kind)
+                if ffi.WASMTIME_HEAPTYPE_KIND_ANY <= kind <= ffi.WASMTIME_HEAPTYPE_KIND_CONCRETE_STRUCT:
+                    return (raw.reftype.nullable, kind)
+            return None
+        finally:
+            ffi.wasmtime_valtype_delete(byref(raw))
+
     def __init__(self) -> None:
         raise WasmtimeError("cannot construct directly")
 
@@ -61,9 +108,7 @@ class ValType(Managed["ctypes._Pointer[ffi.wasm_valtype_t]"]):
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ValType):
             return False
-        kind1 = ffi.wasm_valtype_kind(self.ptr())
-        kind2 = ffi.wasm_valtype_kind(other.ptr())
-        return kind1 == kind2
+        return ffi.wasmtime_wasm_valtype_equal(self.ptr(), other.ptr())
 
     def __ne__(self, other: object) -> bool:
         return not self.__eq__(other)
@@ -72,20 +117,25 @@ class ValType(Managed["ctypes._Pointer[ffi.wasm_valtype_t]"]):
         return str(self)
 
     def __str__(self) -> str:
-        kind = ffi.wasm_valtype_kind(self.ptr())
-        if kind == ffi.WASM_I32.value:
-            return 'i32'
-        if kind == ffi.WASM_I64.value:
-            return 'i64'
-        if kind == ffi.WASM_F32.value:
-            return 'f32'
-        if kind == ffi.WASM_F64.value:
-            return 'f64'
-        if kind == ffi.WASM_ANYREF.value:
-            return 'anyref'
-        if kind == ffi.WASM_FUNCREF.value:
-            return 'funcref'
-        return 'ValType(%d)' % kind.value
+        raw = ffi.wasmtime_valtype_t()
+        ffi.wasmtime_valtype_new(self.ptr(), byref(raw))
+        try:
+            kind = cast(int, raw.kind)
+            if kind != ffi.WASMTIME_VALTYPE_KIND_REF:
+                return ('i32', 'i64', 'f32', 'f64', 'v128')[kind]
+            names = (
+                'extern', 'noextern', 'func', 'concrete func', 'nofunc',
+                'any', 'none', 'eq', 'i31', 'array', 'concrete array',
+                'struct', 'concrete struct', 'exn', 'noexn',
+            )
+            name = names[cast(int, raw.reftype.heaptype.kind)]
+            if raw.reftype.nullable and name == 'extern':
+                return 'anyref'  # Preserve the legacy externref spelling.
+            if raw.reftype.nullable and name in ('func', 'any', 'eq', 'i31', 'array', 'struct'):
+                return name + 'ref'
+            return '(ref %s%s)' % ('null ' if raw.reftype.nullable else '', name)
+        finally:
+            ffi.wasmtime_valtype_delete(byref(raw))
 
     @classmethod
     def _from_list(cls, items: "ctypes._Pointer[ffi.wasm_valtype_vec_t]", owner: Optional[Any]) -> List["ValType"]:
@@ -103,7 +153,7 @@ def take_owned_valtype(ty: ValType) -> "ctypes._Pointer[ffi.wasm_valtype_t]":
     #
     # Trying to expose this as an implementation detail by sneaking out
     # types and having some be "taken" feels pretty weird
-    return ffi.wasm_valtype_new(ffi.wasm_valtype_kind(ty.ptr()))
+    return ffi.wasm_valtype_copy(ty.ptr())
 
 
 class FuncType(Managed["ctypes._Pointer[ffi.wasm_functype_t]"]):

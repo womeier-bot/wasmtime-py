@@ -77,6 +77,31 @@ as well as the [full API documentation][apidoc] of the `wasmtime-py` package.
 [`examples` directory]: https://github.com/bytecodealliance/wasmtime-py/tree/main/examples
 [apidoc]: https://bytecodealliance.github.io/wasmtime-py/
 
+## WebAssembly GC references
+
+Wasm GC structs, arrays, and i31 references cross the Python boundary as opaque
+`AnyRef` objects (`None` for null). Pass these objects back to exported Wasm
+accessor functions; their fields are not exposed as Python attributes.
+Wasm `i64` results are ordinary Python integers, with no loss of precision.
+
+```python
+exports = instance.exports(store)
+exports["main_function"](store)
+reference = exports["result"].value(store)
+value = exports["get_int63"](store, reference)  # Python int
+```
+
+Non-null references belong to their originating store. They stay rooted across
+Wasm garbage collections until Python collects the wrapper or `reference.close()`
+is called. Closed references and references from another store are rejected.
+To construct an i31 in Python, use `AnyRef.from_i31(store, value)`, and to read
+one use `reference.as_i31(store, signed=True)`.
+
+GC reference types for host functions, globals, and tables are available as
+`ValType.anyref()`, `eqref()`, `i31ref()`, `structref()`, and `arrayref()`.
+Pass `nullable=False` to construct a non-nullable type.
+See [`examples/wasm_gc.py`](examples/wasm_gc.py) for a complete example.
+
 ## Components
 
 Components are also supported in `wasmtime-py`. For more information see the

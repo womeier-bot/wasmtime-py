@@ -23,6 +23,7 @@ from ._types import ValType, Limits, ImportType, ExportType, TagType
 from ._wat2wasm import wat2wasm
 from ._module import Module
 from ._value import Val
+from ._anyref import AnyRef
 from ._trap import Trap, Frame, TrapCode
 from ._func import Func, Caller
 from ._globals import Global
@@ -49,6 +50,7 @@ __all__ = [
     'ImportType',
     'ExportType',
     'Val',
+    'AnyRef',
     'Func',
     'Caller',
     'Table',
